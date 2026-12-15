@@ -243,15 +243,24 @@ describe("Email Routing Worker", () => {
 		expect(vi.mocked(post)).not.toHaveBeenCalled();
 	});
 
-	it("does not post a confirmation body for another address", async () => {
-		const { message } = attachmentMessage(
-			"flaria@afwerx.dev",
-			[],
-			"Confirm:\nhttps://example.com/account/email/confirm?token=abc\n",
-		);
-		const post = okPost();
-		await handleEmail(message, createEnv(), post);
-		expect(vi.mocked(post)).not.toHaveBeenCalled();
+	it("posts a confirmation body for any username", async () => {
+		const link = "https://example.com/account/email/confirm?token=abc";
+		for (const to of ["flaria@afwerx.dev", "Test@afwerx.dev", "notadevice@afwerx.dev"]) {
+			const { message, forward, setReject } = attachmentMessage(to, [], `Confirm:\n${link}\n`);
+			const post = okPost();
+			const logs: string[] = [];
+			vi.spyOn(console, "log").mockImplementation((...args: unknown[]) => {
+				logs.push(args.map(String).join(" "));
+			});
+			await handleEmail(message, createEnv(), post);
+			expect(postedHeaders(post)["X-Afwerx-Local"]).toBe(to.split("@")[0].toLowerCase());
+			expect(postedHeaders(post)["X-Afwerx-Kind"]).toBe("body");
+			const posted = (vi.mocked(post).mock.calls[0][1] as RequestInit).body as Uint8Array;
+			expect(new TextDecoder().decode(posted)).toBe(link);
+			expect(logs.join("\n")).not.toContain(link);
+			expect(forward).not.toHaveBeenCalled();
+			expect(setReject).not.toHaveBeenCalled();
+		}
 	});
 
 	it("posts a jake book and does not post the confirmation body", async () => {

@@ -178,16 +178,14 @@ export async function handleEmail(
 			mime: mimeToken(att.mimeType || ""),
 		});
 	}
-	if (postable.length === 0 && local === "jake") {
-		const text = confirmationBody(parsed);
-		if (text) {
-			await postBody(post, url, secret, local, subject, messageId, text);
-		} else {
-			logLine({ local, attachments: 0 });
-		}
-		return;
-	}
 	if (postable.length === 0) {
+		if (local !== "other") {
+			const text = confirmationBody(parsed);
+			if (text) {
+				await postBody(post, url, secret, local, subject, messageId, text);
+				return;
+			}
+		}
 		logLine({ local, attachments: 0 });
 		return;
 	}
