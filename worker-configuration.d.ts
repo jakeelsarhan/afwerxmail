@@ -5,6 +5,8 @@ interface __BaseEnv_Env {
 	ROUTE_ADDRESS: "support@company.example";
 	FORWARD_TO: "owner@mailbox.example";
 	ALLOWED_SENDERS: "trusted@partner.example";
+	SITE_INGEST_URL: "https://gold-cohort-virtual-assistant.onrender.com/inbound/afwerx";
+	AFWERX_MAIL_SECRET?: string;
 }
 declare namespace Cloudflare {
 	interface GlobalProps {

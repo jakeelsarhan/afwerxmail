@@ -1,3 +1,5 @@
+import PostalMime, { type Attachment, type Email } from "postal-mime";
+
 function allowedSenders(value: string): Set<string> {
 	return new Set(
 		value
@@ -54,25 +56,151 @@ async function renderSetupPage(request: Request, env: Env): Promise<Response> {
 		.transform(response);
 }
 
+const POST_BYTES = 20 * 1024 * 1024;
+
+type MailEnv = Env & { AFWERX_MAIL_SECRET?: string };
+
+export type AttachmentPoster = (
+	url: string,
+	init?: RequestInit,
+) => Promise<Response>;
+
+function logToken(value: string): string {
+	const local = value.toLowerCase();
+	if (/^[a-z0-9._+-]{1,64}$/.test(local)) {
+		return local;
+	}
+	return "other";
+}
+
+function logLine(fields: Record<string, string | number>): void {
+	const parts = Object.entries(fields).map(([key, value]) => `${key}=${value}`);
+	console.log(`afwerx ${parts.join(" ")}`);
+}
+
+function recipientLocal(to: string): string {
+	const trimmed = (to || "").trim();
+	const angled = trimmed.match(/<([^>]+)>/);
+	const address = (angled ? angled[1] : trimmed).trim();
+	const at = address.lastIndexOf("@");
+	return (at === -1 ? address : address.slice(0, at)).trim().toLowerCase();
+}
+
+function headerToken(value: string, limit: number): string {
+	const clean = value.replace(/[\r\n]+/g, " ").trim().slice(0, limit);
+	return encodeURIComponent(clean);
+}
+
+function mimeToken(value: string): string {
+	const clean = value.split(";")[0].trim().toLowerCase();
+	if (/^[a-z0-9.+-]{1,64}\/[a-z0-9.+-]{1,80}$/.test(clean)) {
+		return clean;
+	}
+	return "application/octet-stream";
+}
+
+function attachmentBytes(
+	content: ArrayBuffer | Uint8Array | string | undefined,
+): Uint8Array {
+	if (!content) {
+		return new Uint8Array();
+	}
+	if (typeof content === "string") {
+		return new TextEncoder().encode(content);
+	}
+	if (content instanceof Uint8Array) {
+		return content;
+	}
+	return new Uint8Array(content);
+}
+
+function shouldPost(att: Attachment, bytes: Uint8Array): boolean {
+	if (bytes.byteLength === 0) {
+		return false;
+	}
+	if ((att.disposition || "").toLowerCase() === "attachment") {
+		return true;
+	}
+	const name = (att.filename || "").toLowerCase();
+	return (
+		name.endsWith(".pdf") ||
+		name.endsWith(".txt") ||
+		name.endsWith(".doc") ||
+		name.endsWith(".docx") ||
+		name.endsWith(".rtf")
+	);
+}
+
+async function readRaw(message: ForwardableEmailMessage): Promise<Uint8Array> {
+	const response = new Response(message.raw);
+	return new Uint8Array(await response.arrayBuffer());
+}
+
 export async function handleEmail(
 	message: ForwardableEmailMessage,
-	env: Env,
+	env: MailEnv,
+	post: AttachmentPoster = fetch,
 ): Promise<void> {
-	const destination = env.FORWARD_TO.trim();
-	const senders = allowedSenders(env.ALLOWED_SENDERS);
-
-	if (!destination || senders.size === 0) {
-		message.setReject("Email routing is not configured");
+	const local = logToken(recipientLocal(message.to));
+	const secret = (env.AFWERX_MAIL_SECRET || "").trim();
+	const url = (env.SITE_INGEST_URL || "").trim();
+	if (!secret || !url) {
+		logLine({ local, error: "not-configured" });
 		return;
 	}
 
-	// Email Routing exposes the SMTP envelope sender as `message.from`.
-	if (!senders.has(message.from.trim().toLowerCase())) {
-		message.setReject("Sender is not allowed");
+	let parsed: Email;
+	try {
+		const raw = await readRaw(message);
+		parsed = await new PostalMime().parse(raw);
+	} catch (err) {
+		const name = err instanceof Error ? err.name : "Error";
+		logLine({ local, error: name });
 		return;
 	}
 
-	await message.forward(destination);
+	const subject = headerToken(parsed.subject || "", 200);
+	const messageId = headerToken(parsed.messageId || "", 200);
+	const attachments = parsed.attachments || [];
+	if (attachments.length === 0) {
+		logLine({ local, attachments: 0 });
+		return;
+	}
+
+	for (const att of attachments) {
+		const bytes = attachmentBytes(att.content);
+		if (!shouldPost(att, bytes)) {
+			continue;
+		}
+		if (bytes.byteLength > POST_BYTES) {
+			logLine({ local, error: "too-large", bytes: bytes.byteLength });
+			continue;
+		}
+		const filename = headerToken(att.filename || "attachment", 180);
+		try {
+			const response = await post(url, {
+				method: "POST",
+				body: bytes,
+				headers: {
+					"Content-Type": "application/octet-stream",
+					"X-Afwerx-Secret": secret,
+					"X-Afwerx-Local": local,
+					"X-Afwerx-Filename": filename,
+					"X-Afwerx-Mime": mimeToken(att.mimeType || ""),
+					"X-Afwerx-Subject": subject,
+					"X-Afwerx-Message-Id": messageId,
+				},
+			});
+			if (!response.ok) {
+				logLine({ local, error: "post", status: response.status, bytes: bytes.byteLength });
+				continue;
+			}
+			logLine({ local, posted: 1, status: response.status, bytes: bytes.byteLength });
+		} catch (err) {
+			const name = err instanceof Error ? err.name : "Error";
+			logLine({ local, error: name, bytes: bytes.byteLength });
+		}
+	}
 }
 
 export default {
@@ -84,5 +212,7 @@ export default {
 		}
 		return env.ASSETS.fetch(request);
 	},
-	email: handleEmail,
+	email(message, env) {
+		return handleEmail(message, env);
+	},
 } satisfies ExportedHandler<Env>;

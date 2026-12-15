@@ -2,15 +2,15 @@
 
 # Email Routing Worker
 
-Forward incoming email from approved senders to a verified destination address with Cloudflare Email Routing.
+Accept mail for afwerx.dev and post each attachment to the Course Assistant site.
 
 <!-- dash-content-start -->
 
-This starter uses an Email Worker to forward messages from a configurable sender allowlist to one verified destination. Its top-level Wrangler `addresses` configuration creates and maintains the Email Routing rules that invoke the Worker.
+Cloudflare Email Routing's catch-all already delivers afwerx.dev mail to this Worker. The Worker posts each attachment to the site with the recipient local-part. It does not forward mail to Gmail. If the site is down, the Worker logs the failure and still accepts the message.
 
-The Worker rejects messages from unapproved senders and fails closed when its destination or allowlist is missing.
+The site files only test@afwerx.dev, onto the device named Test. Every other local-part is ignored there.
 
-It uses [Email Routing](https://developers.cloudflare.com/email-service/email-routing/) for inbound delivery, a [Workers email handler](https://developers.cloudflare.com/email-service/api/route-emails/email-handler/) for forwarding decisions, and [Workers Assets](https://developers.cloudflare.com/workers/static-assets/) for the setup page.
+It uses [Email Routing](https://developers.cloudflare.com/email-service/email-routing/) for inbound delivery, a [Workers email handler](https://developers.cloudflare.com/email-service/api/route-emails/email-handler/) for the post, and [Workers Assets](https://developers.cloudflare.com/workers/static-assets/) for the setup page.
 
 <!-- dash-content-end -->
 
@@ -18,36 +18,14 @@ It uses [Email Routing](https://developers.cloudflare.com/email-service/email-ro
 
 ## How it works
 
-1. Email Routing receives a message for an address declared in `wrangler.jsonc`.
-2. The Worker compares the SMTP envelope sender with `ALLOWED_SENDERS`.
-3. Approved messages are forwarded to `FORWARD_TO`; all other messages are rejected.
+1. Email Routing's catch-all delivers each afwerx.dev message to this Worker.
+2. The Worker posts every attachment to `SITE_INGEST_URL` with the recipient local-part and the `AFWERX_MAIL_SECRET` header.
+3. The site files `test` onto the Test device. `jake`, `flaria`, and every other local-part are accepted here and ignored there.
+4. A failed post is logged. The message is not forwarded and not rejected.
 
-The template uses TypeScript without an application framework. Its `ASSETS` binding serves the static setup page, while the email event handler processes incoming messages.
+`addresses` stays commented out in `wrangler.jsonc`. The catch-all is already set in the Cloudflare dashboard, and a deploy must not replace those rules.
 
-## Prerequisites
-
-- A domain on Cloudflare with Email Routing enabled.
-- A verified Email Routing destination address.
-
-## Configure the Worker
-
-Set these variables in `wrangler.jsonc` or during deployment:
-
-- `ROUTE_ADDRESS`: The Email Routing address shown on the setup page. Keep it in sync with the top-level `addresses` configuration.
-- `FORWARD_TO`: The verified destination that receives forwarded messages.
-- `ALLOWED_SENDERS`: A comma-separated list of sender addresses allowed to use the route.
-
-Then uncomment the top-level `addresses` section in `wrangler.jsonc` and replace its example address:
-
-```jsonc
-"addresses": ["support@company.example"]
-```
-
-Use `"*@company.example"` instead to route every otherwise-unmatched address on a domain to this Worker.
-
-The setup page displays `ROUTE_ADDRESS` and `FORWARD_TO`, and indicates whether an allowlist exists without exposing its contents. It also warns while any email setting still contains example data.
-
-The `addresses` field is managed by Wrangler. On deployment, Wrangler reconciles Email Routing rules for this Worker with the configured list. Review destructive changes carefully before accepting them.
+The shared secret is a Worker secret (`wrangler secret put AFWERX_MAIL_SECRET`). It is not a var in `wrangler.jsonc`.
 
 ## Develop locally
 
@@ -73,4 +51,4 @@ npm run check
 npm run deploy
 ```
 
-After deployment, send a message from an address in `ALLOWED_SENDERS` to one of the configured routing addresses.
+After deployment, mail to any afwerx.dev address is accepted. Only an attachment sent to test@afwerx.dev is filed, and only after the site is receiving with the same secret.

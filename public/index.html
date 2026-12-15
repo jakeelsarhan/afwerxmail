@@ -5,7 +5,7 @@
 		<meta name="viewport" content="width=device-width, initial-scale=1.0" />
 		<meta
 			name="description"
-			content="Forward incoming email from approved senders with Cloudflare Email Routing."
+			content="Accept afwerx.dev mail and post each attachment to the site."
 		/>
 		<title>Email Routing Worker</title>
 		<style>
@@ -249,13 +249,14 @@
 			<div class="content">
 				<h2>Email Routing starter</h2>
 				<p class="summary">
-					Forwarding emails sent to
-					<code id="route-address">support@company.example</code>, to
-					<code id="forward-to">owner@mailbox.example</code>
+					Accepts every afwerx.dev message and posts each attachment to the site.
+					<span id="route-address" hidden>support@company.example</span>
+					<span id="forward-to" hidden>owner@mailbox.example</span>
 				</p>
 				<p class="allowed">
-					Allowed sender list:
+					Sender allowlist:
 					<strong id="allowed-senders-state">Configured</strong>
+					(not used; every sender is accepted)
 				</p>
 
 				<div class="warning" id="configuration-warning" role="alert">
