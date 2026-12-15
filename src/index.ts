@@ -162,11 +162,7 @@ export async function handleEmail(
 	const subject = headerToken(parsed.subject || "", 200);
 	const messageId = headerToken(parsed.messageId || "", 200);
 	const attachments = parsed.attachments || [];
-	if (attachments.length === 0) {
-		logLine({ local, attachments: 0 });
-		return;
-	}
-
+	const postable: { bytes: Uint8Array; filename: string; mime: string }[] = [];
 	for (const att of attachments) {
 		const bytes = attachmentBytes(att.content);
 		if (!shouldPost(att, bytes)) {
@@ -176,30 +172,147 @@ export async function handleEmail(
 			logLine({ local, error: "too-large", bytes: bytes.byteLength });
 			continue;
 		}
-		const filename = headerToken(att.filename || "attachment", 180);
+		postable.push({
+			bytes,
+			filename: headerToken(att.filename || "attachment", 180),
+			mime: mimeToken(att.mimeType || ""),
+		});
+	}
+	if (postable.length === 0 && local === "jake") {
+		const text = confirmationBody(parsed);
+		if (text) {
+			await postBody(post, url, secret, local, subject, messageId, text);
+		} else {
+			logLine({ local, attachments: 0 });
+		}
+		return;
+	}
+	if (postable.length === 0) {
+		logLine({ local, attachments: 0 });
+		return;
+	}
+
+	for (const att of postable) {
 		try {
 			const response = await post(url, {
 				method: "POST",
-				body: bytes,
+				body: att.bytes,
 				headers: {
 					"Content-Type": "application/octet-stream",
 					"X-Afwerx-Secret": secret,
 					"X-Afwerx-Local": local,
-					"X-Afwerx-Filename": filename,
-					"X-Afwerx-Mime": mimeToken(att.mimeType || ""),
+					"X-Afwerx-Filename": att.filename,
+					"X-Afwerx-Mime": att.mime,
 					"X-Afwerx-Subject": subject,
 					"X-Afwerx-Message-Id": messageId,
 				},
 			});
 			if (!response.ok) {
-				logLine({ local, error: "post", status: response.status, bytes: bytes.byteLength });
+				logLine({ local, error: "post", status: response.status, bytes: att.bytes.byteLength });
 				continue;
 			}
-			logLine({ local, posted: 1, status: response.status, bytes: bytes.byteLength });
+			logLine({ local, posted: 1, status: response.status, bytes: att.bytes.byteLength });
 		} catch (err) {
 			const name = err instanceof Error ? err.name : "Error";
-			logLine({ local, error: name, bytes: bytes.byteLength });
+			logLine({ local, error: name, bytes: att.bytes.byteLength });
 		}
+	}
+}
+
+const BODY_BYTES = 64 * 1024;
+
+function uniqueUrls(value: string): string[] {
+	const found = value.match(/https?:\/\/[^\s<>"']+/gi) || [];
+	const cleaned = found.map((url) => url.replace(/[.,;:!?)\]]+$/g, "")).filter(Boolean);
+	return [...new Set(cleaned)];
+}
+
+function confirmationBody(parsed: Email): string {
+	const text = parsed.text || "";
+	const textUrls = uniqueUrls(text);
+	if (textUrls.length === 1) {
+		return textUrls[0];
+	}
+	const nearText = linkNearConfirm(text);
+	if (nearText) {
+		return nearText;
+	}
+	const nearHtml = anchorNearConfirm(parsed.html || "");
+	if (nearHtml) {
+		return nearHtml;
+	}
+	const htmlUrls = uniqueUrls(parsed.html || "");
+	if (htmlUrls.length === 1) {
+		return htmlUrls[0];
+	}
+	return "";
+}
+
+function linkNearConfirm(text: string): string {
+	const lines = text.split(/\r?\n/);
+	const hits: string[] = [];
+	for (let i = 0; i < lines.length; i++) {
+		const window = lines.slice(i, i + 2).join(" ");
+		if (!/confirm|verif/i.test(window)) {
+			continue;
+		}
+		const urls = uniqueUrls(window);
+		if (urls.length === 1) {
+			hits.push(urls[0]);
+		}
+	}
+	const unique = [...new Set(hits)];
+	return unique.length === 1 ? unique[0] : "";
+}
+
+function anchorNearConfirm(html: string): string {
+	const hits: string[] = [];
+	const re = /<a\b[^>]*href=["'](https?:\/\/[^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi;
+	for (const match of html.matchAll(re)) {
+		const label = match[2].replace(/<[^>]+>/g, " ");
+		if (!/confirm|verif/i.test(label)) {
+			continue;
+		}
+		const urls = uniqueUrls(match[1]);
+		if (urls.length === 1) {
+			hits.push(urls[0]);
+		}
+	}
+	const unique = [...new Set(hits)];
+	return unique.length === 1 ? unique[0] : "";
+}
+
+async function postBody(
+	post: AttachmentPoster,
+	url: string,
+	secret: string,
+	local: string,
+	subject: string,
+	messageId: string,
+	text: string,
+): Promise<void> {
+	const bytes = new TextEncoder().encode(text).slice(0, BODY_BYTES);
+	try {
+		const response = await post(url, {
+			method: "POST",
+			body: bytes,
+			headers: {
+				"Content-Type": "text/plain; charset=utf-8",
+				"X-Afwerx-Secret": secret,
+				"X-Afwerx-Local": local,
+				"X-Afwerx-Kind": "body",
+				"X-Afwerx-Subject": subject,
+				"X-Afwerx-Message-Id": messageId,
+			},
+		});
+		if (!response.ok) {
+			logLine({ local, error: "post", status: response.status, bytes: bytes.byteLength });
+			return;
+		}
+		logLine({ local, confirm: 1, status: response.status, bytes: bytes.byteLength });
+	} catch (err) {
+		const name = err instanceof Error ? err.name : "Error";
+		logLine({ local, error: name, bytes: bytes.byteLength });
 	}
 }
 

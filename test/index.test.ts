@@ -23,7 +23,11 @@ function streamFrom(text: string): ReadableStream<Uint8Array> {
 	});
 }
 
-function attachmentMessage(to: string, parts: { filename: string; text: string; type?: string }[]) {
+function attachmentMessage(
+	to: string,
+	parts: { filename: string; text: string; type?: string }[],
+	body = "This body is not an attachment.",
+) {
 	const boundary = "afwerx-bound";
 	const chunks = [
 		"From: person@example.com",
@@ -36,7 +40,7 @@ function attachmentMessage(to: string, parts: { filename: string; text: string; 
 		`--${boundary}`,
 		"Content-Type: text/plain; charset=utf-8",
 		"",
-		"This body is not an attachment.",
+		body,
 	];
 	for (const part of parts) {
 		chunks.push(
@@ -177,6 +181,91 @@ describe("Email Routing Worker", () => {
 			expect(forward).not.toHaveBeenCalled();
 			expect(setReject).not.toHaveBeenCalled();
 		}
+	});
+
+	it("posts a jake confirmation body when it has one link and no book", async () => {
+		const link = "https://example.com/account/email/confirm?token=abc";
+		const { message, forward, setReject } = attachmentMessage(
+			"Jake@afwerx.dev",
+			[],
+			`Confirm your email:\n${link}\n`,
+		);
+		const post = okPost();
+		const logs: string[] = [];
+		vi.spyOn(console, "log").mockImplementation((...args: unknown[]) => {
+			logs.push(args.map(String).join(" "));
+		});
+
+		await handleEmail(message, createEnv(), post);
+
+		expect(vi.mocked(post)).toHaveBeenCalledOnce();
+		const headers = postedHeaders(post);
+		expect(headers["X-Afwerx-Local"]).toBe("jake");
+		expect(headers["X-Afwerx-Kind"]).toBe("body");
+		expect(headers["X-Afwerx-Filename"]).toBeUndefined();
+		const posted = (vi.mocked(post).mock.calls[0][1] as RequestInit).body as Uint8Array;
+		expect(new TextDecoder().decode(posted)).toBe(link);
+		expect(forward).not.toHaveBeenCalled();
+		expect(setReject).not.toHaveBeenCalled();
+		expect(logs.join("\n")).not.toContain(SECRET);
+		expect(logs.join("\n")).not.toContain(link);
+		expect(logs.join("\n")).not.toContain("Confirm your email");
+	});
+
+	it("posts only the jake link written next to confirm", async () => {
+		const link = "https://example.com/account/email/confirm?token=abc";
+		const { message } = attachmentMessage(
+			"jake@afwerx.dev",
+			[],
+			`Hello\nConfirm your email:\n${link}\nUnsubscribe https://example.com/unsub\n`,
+		);
+		const post = okPost();
+		const logs: string[] = [];
+		vi.spyOn(console, "log").mockImplementation((...args: unknown[]) => {
+			logs.push(args.map(String).join(" "));
+		});
+		await handleEmail(message, createEnv(), post);
+		expect(vi.mocked(post)).toHaveBeenCalledOnce();
+		const posted = (vi.mocked(post).mock.calls[0][1] as RequestInit).body as Uint8Array;
+		expect(new TextDecoder().decode(posted)).toBe(link);
+		expect(logs.join("\n")).not.toContain(link);
+		expect(logs.join("\n")).not.toContain("unsub");
+	});
+
+	it("does not post a jake body with two links", async () => {
+		const { message } = attachmentMessage(
+			"jake@afwerx.dev",
+			[],
+			"https://example.com/a\nhttps://example.com/b\n",
+		);
+		const post = okPost();
+		await handleEmail(message, createEnv(), post);
+		expect(vi.mocked(post)).not.toHaveBeenCalled();
+	});
+
+	it("does not post a confirmation body for another address", async () => {
+		const { message } = attachmentMessage(
+			"flaria@afwerx.dev",
+			[],
+			"Confirm:\nhttps://example.com/account/email/confirm?token=abc\n",
+		);
+		const post = okPost();
+		await handleEmail(message, createEnv(), post);
+		expect(vi.mocked(post)).not.toHaveBeenCalled();
+	});
+
+	it("posts a jake book and does not post the confirmation body", async () => {
+		const link = "https://example.com/account/email/confirm?token=abc";
+		const { message } = attachmentMessage(
+			"jake@afwerx.dev",
+			[{ filename: "SampleTxt.txt", text: "Chapter one of the mailed book." }],
+			`Confirm your email:\n${link}\n`,
+		);
+		const post = okPost();
+		await handleEmail(message, createEnv(), post);
+		expect(vi.mocked(post)).toHaveBeenCalledOnce();
+		expect(postedHeaders(post)["X-Afwerx-Kind"]).toBeUndefined();
+		expect(postedHeaders(post)["X-Afwerx-Filename"]).toBe(encodeURIComponent("SampleTxt.txt"));
 	});
 
 	it("accepts mail with no attachment and does not forward it", async () => {
